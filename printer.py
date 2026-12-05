@@ -105,7 +105,12 @@ class KlippySocket:
 	def klippyExit(self):
 		print("Shuting down Klippy Socket")
 		self.stop_threads = True
-		self.t.join()
+		if self.t.is_alive() and threading.current_thread() != self.t:
+			self.t.join()
+		try:
+			self.webhook_socket.close()
+		except OSError:
+			pass
 
 	def webhook_socket_create(self, uds_filename):
 		self.webhook_socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -115,7 +120,7 @@ class KlippySocket:
 			try:
 				self.webhook_socket.connect(uds_filename)
 			except socket.error as e:
-				if e.errno == errno.ECONNREFUSED:
+				if e.errno in (errno.ECONNREFUSED, errno.ENOENT):
 					time.sleep(0.1)
 					continue
 				print(
@@ -129,21 +134,26 @@ class KlippySocket:
 		self.connected = True
 
 	def process_socket(self):
-		data = None
 		try:
-			data = self.webhook_socket.recv(4096).decode()
-		except:
-			pass
-		if not data:
+			raw = self.webhook_socket.recv(4096)
+		except BlockingIOError:
+			return True
+		except OSError:
+			self.connected = False
+			print("Socket error\n")
+			return False
+		if not raw:
 			self.connected = False
 			print("Socket closed\n")
 			return False
+		data = raw.decode(errors='replace')
 		parts = data.split('\x03')
 		parts[0] = self.socket_data + parts[0]
 		self.socket_data = parts.pop()
 		for line in parts:
-			if self.callback:
+			if self.callback and line:
 				self.callback(line)
+		return True
 
 	def queue_line(self, line):
 		with self.lock:
@@ -170,7 +180,11 @@ class KlippySocket:
 				break
 			res = self.poll.poll(1000.)
 			for fd, event in res:
-				self.process_socket()
+				if not self.process_socket():
+					self.stop_threads = True
+					break
+			if self.stop_threads:
+				break
 			with self.lock:
 				self.send_line()
 
@@ -318,7 +332,10 @@ class PrinterData:
 		self.ks.queue_line(self.gcode)
 
 	def klippy_callback(self, line):
-		klippyData = json.loads(line)
+		try:
+			klippyData = json.loads(line)
+		except JSONDecodeError:
+			return
 		#print("klippy_callback:")
 		#print(json.dumps(klippyData, indent=2))
 		status = None
@@ -337,59 +354,51 @@ class PrinterData:
 						self.response_callback(resp, 'response')
 
 		if status:
-			if 'toolhead' in status:
-				if 'position' in status['toolhead']:
-					if self.current_position.x != status['toolhead']['position'][0]:
-						self.current_position.x = status['toolhead']['position'][0]
+			if 'toolhead' in status and status['toolhead']:
+				th = status['toolhead']
+				pos = th.get('position')
+				if pos and len(pos) >= 4:
+					if self.current_position.x != pos[0]:
+						self.current_position.x = pos[0]
 						self.current_position.updated = True
-					if self.current_position.y != status['toolhead']['position'][1]:
-						self.current_position.y = status['toolhead']['position'][1]
+					if self.current_position.y != pos[1]:
+						self.current_position.y = pos[1]
 						self.current_position.updated = True
-					if self.current_position.z != status['toolhead']['position'][2]:
-						self.current_position.z = status['toolhead']['position'][2]
+					if self.current_position.z != pos[2]:
+						self.current_position.z = pos[2]
 						self.current_position.updated = True
-					if self.current_position.e != status['toolhead']['position'][3]:
-						self.current_position.e = status['toolhead']['position'][3]
+					if self.current_position.e != pos[3]:
+						self.current_position.e = pos[3]
 						self.current_position.updated = True
 					
-				if 'homed_axes' in status['toolhead']:
-					if 'x' in status['toolhead']['homed_axes']:
-						self.current_position.home_x = True
-					else:
-						self.current_position.home_x = False
-					if 'y' in status['toolhead']['homed_axes']:
-						self.current_position.home_y = True
-					else:
-						self.current_position.home_y = False
-					if 'z' in status['toolhead']['homed_axes']:
-						self.current_position.home_z = True
-					else:
-						self.current_position.home_z = False
+				homed_axes = th.get('homed_axes')
+				if homed_axes is not None:
+					self.current_position.home_x = 'x' in homed_axes
+					self.current_position.home_y = 'y' in homed_axes
+					self.current_position.home_z = 'z' in homed_axes
 				
-				if 'max_velocity' in status['toolhead']:
-					if self.max_velocity != status['toolhead']['max_velocity']:
-						self.max_velocity = status['toolhead']['max_velocity']
-				if 'max_accel' in status['toolhead']:
-					if self.max_accel != status['toolhead']['max_accel']:
-						self.max_accel = status['toolhead']['max_accel']
-				if 'minimum_cruise_ratio' in status['toolhead']:
-					if self.minimum_cruise_ratio != status['toolhead']['minimum_cruise_ratio']:
-						self.minimum_cruise_ratio = status['toolhead']['minimum_cruise_ratio']
-				if 'square_corner_velocity' in status['toolhead']:
-					if self.square_corner_velocity != status['toolhead']['square_corner_velocity']:
-						self.square_corner_velocity = status['toolhead']['square_corner_velocity']
+				if th.get('max_velocity') is not None and self.max_velocity != th['max_velocity']:
+					self.max_velocity = th['max_velocity']
+				if th.get('max_accel') is not None and self.max_accel != th['max_accel']:
+					self.max_accel = th['max_accel']
+				if th.get('minimum_cruise_ratio') is not None and self.minimum_cruise_ratio != th['minimum_cruise_ratio']:
+					self.minimum_cruise_ratio = th['minimum_cruise_ratio']
+				if th.get('square_corner_velocity') is not None and self.square_corner_velocity != th['square_corner_velocity']:
+					self.square_corner_velocity = th['square_corner_velocity']
 
-			if 'configfile' in status:
-				if 'config' in status['configfile']:
-					if 'bltouch' in status['configfile']['config']:
-						if 'z_offset' in status['configfile']['config']['bltouch']:
-							if status['configfile']['config']['bltouch']['z_offset']:
-								self.BABY_Z_VAR = float(status['configfile']['config']['bltouch']['z_offset'])
-					if 'virtual_sdcard' in status['configfile']['config']:
-						if 'path' in status['configfile']['config']['virtual_sdcard']:
-							self.file_path = status['configfile']['config']['virtual_sdcard']['path']
+			if 'configfile' in status and status['configfile']:
+				cfg = status['configfile'].get('config') or {}
+				for probe_section in ('bltouch', 'probe'):
+					z_off = cfg.get(probe_section, {}).get('z_offset')
+					if z_off:
+						self.BABY_Z_VAR = float(z_off)
+						break
+				v_sd = cfg.get('virtual_sdcard', {})
+				if v_sd.get('path'):
+					self.file_path = v_sd['path']
 
 	def init_features(self):
+		objects = []
 		try:
 			objects = self.getREST('/printer/objects/list')['result']['objects']
 		except:
@@ -493,6 +502,7 @@ class PrinterData:
 	
 	def get_macros(self, filter_internal = True):
 		macros = []
+		objects = []
 		try:
 			objects = self.getREST('/printer/objects/list')['result']['objects']
 		except:

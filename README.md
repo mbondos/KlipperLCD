@@ -113,6 +113,8 @@ class KlipperLCD ():
 * If your UART is something other than the default `ttyAMA0`, replace the string `"/dev/ttyAMA0"` to match your UART selection. 
 
 
+* If Moonraker requires an API key, either set the `MOONRAKER_API_KEY` environment variable or save the key in an untracked `.moonraker_api_key` file next to `main.py`.
+
     > **_Note_**: If using a USB to UART converter to connect your screen to Klipper, the converter usually shows up in Linux as `"/dev/ttyUSB0"`.
 
 
@@ -130,9 +132,7 @@ Enable the service to automatically start at boot:
 
     sudo chmod +x main.py
 
-    sudo chmod +x KlipperLCD.service
-
-    sudo mv KlipperLCD.service /etc/systemd/system/KlipperLCD.service
+    sudo cp KlipperLCD.service /etc/systemd/system/KlipperLCD.service
 
     sudo chmod 644 /etc/systemd/system/KlipperLCD.service
 

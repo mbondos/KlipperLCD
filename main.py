@@ -9,11 +9,24 @@ from datetime import timedelta
 from printer import PrinterData
 from lcd import LCD, _printerData
 
+def _load_api_key():
+    env_key = os.environ.get("MOONRAKER_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    key_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".moonraker_api_key")
+    if os.path.exists(key_file):
+        with open(key_file, "r", encoding="utf-8") as f:
+            file_key = f.read().strip()
+            if file_key:
+                return file_key
+    return "XXXXXX"
+
+
 class KlipperLCD ():
     def __init__(self):
-        self.lcd = LCD("/dev/ttyAMA0", callback=self.lcd_callback)
+        self.lcd = LCD("/dev/ttyS1", callback=self.lcd_callback)
         self.lcd.start()
-        self.printer = PrinterData('XXXXXX', URL=("127.0.0.1"), callback=self.printer_callback)
+        self.printer = PrinterData(_load_api_key(), URL=("127.0.0.1"), callback=self.printer_callback)
         self.running = False
         self.wait_probe = False
         self.thumbnail_inprogress = False
